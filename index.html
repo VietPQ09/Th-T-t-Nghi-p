@@ -1138,26 +1138,33 @@
                 </div>
               </div>
 
-              <!-- Các nút gửi Zalo hoặc SMS -->
+              <!-- Các nút gửi xác nhận (lưu Google Sheet + Sổ lưu bút + tùy chọn Zalo/SMS) -->
               <div class="space-y-2.5 pt-1">
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  id="send-web-btn"
+                  type="submit"
+                  class="w-full py-3 px-5 rounded-full bg-emeraldDeep hover:bg-emeraldCard text-white font-bold text-xs sm:text-sm shadow-md transition cursor-pointer"
+                >
+                  Gửi xác nhận &amp; Lời chúc ✦
+                </button>
+                <div class="grid grid-cols-2 gap-2.5">
                   <button
                     id="send-zalo-btn"
                     type="button"
-                    class="py-3 px-5 rounded-full bg-emeraldDeep hover:bg-emeraldCard text-white font-bold text-xs sm:text-sm shadow-md transition cursor-pointer"
+                    class="py-2.5 px-4 rounded-full bg-[#f7f1e3] hover:bg-goldLight/45 text-emeraldDeep border border-goldDark/20 font-semibold text-xs sm:text-sm transition cursor-pointer"
                   >
                     Gửi qua Zalo
                   </button>
                   <button
                     id="send-sms-btn"
                     type="button"
-                    class="py-3 px-5 rounded-full bg-white hover:bg-[#f7f1e3] text-emeraldDeep border border-emeraldDeep/15 font-semibold text-xs sm:text-sm transition cursor-pointer"
+                    class="py-2.5 px-4 rounded-full bg-white hover:bg-[#f7f1e3] text-emeraldDeep border border-emeraldDeep/15 font-semibold text-xs sm:text-sm transition cursor-pointer"
                   >
                     Gửi bằng SMS
                   </button>
                 </div>
                 <p class="text-[11px] text-emeraldDeep/55 leading-relaxed">
-                  Bấm "Gửi qua Zalo": lời nhắn sẽ được copy sẵn để bạn dán vào ô chat với <span id="rsvp-zalo-note-name">Việt</span>.
+                  Xác nhận và lời chúc sẽ được lưu trực tiếp lên Sổ lưu bút của <span id="rsvp-zalo-note-name">Việt</span>; bạn cũng có thể gửi thêm qua Zalo hoặc SMS nếu muốn.
                 </p>
               </div>
             </form>
@@ -1442,6 +1449,8 @@
     (function () {
       const STORAGE_KEY = 'grad_invitation_config_v2';
       const WISHES_KEY = 'grad_invitation_wishes_v1';
+      // Dán URL Web App của Google Apps Script vào đây để đồng bộ RSVP & Sổ lưu bút chung vào Google Sheets:
+      const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwgIvisuTFhZmSlviz1lDr3-KOZ_aT8zdL8nZoyIMiRs_vSwov0daeKPHqPiFJG6jML1g/exec';
 
       const DEFAULT_CONFIG = {
         gradName: 'Phạm Quốc Việt',
@@ -2262,7 +2271,44 @@
         });
       });
 
-      function recordRsvpAndBuildMessage() {
+      let lastSubmittedSignature = '';
+      let lastBuiltMessage = '';
+
+      function postWishToGoogleSheet(entry, channel) {
+        if (!GOOGLE_SCRIPT_URL || !GOOGLE_SCRIPT_URL.trim()) return;
+        try {
+          fetch(GOOGLE_SCRIPT_URL.trim(), {
+            method: 'POST',
+            mode: 'no-cors',
+            keepalive: true,
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              name: entry.name,
+              attendance: entry.attendance,
+              guests: entry.guests,
+              wish: entry.wish,
+              channel: channel || 'Web',
+            }),
+          }).catch(() => {});
+        } catch (e) {}
+      }
+
+      function syncWishesFromGoogleSheet() {
+        if (!GOOGLE_SCRIPT_URL || !GOOGLE_SCRIPT_URL.trim()) return;
+        const sep = GOOGLE_SCRIPT_URL.includes('?') ? '&' : '?';
+        fetch(`${GOOGLE_SCRIPT_URL.trim()}${sep}t=${Date.now()}`)
+          .then((res) => res.json())
+          .then((data) => {
+            if (data && data.ok && Array.isArray(data.wishes) && data.wishes.length > 0) {
+              wishes = data.wishes;
+              saveWishes();
+              renderWishes();
+            }
+          })
+          .catch(() => {});
+      }
+
+      function recordRsvpAndBuildMessage(channel = 'Web', allowReuseLast = false) {
         const nameInput = document.getElementById('rsvp-name-input');
         const name = nameInput.value.trim();
         if (!name) {
@@ -2275,33 +2321,53 @@
         const wishRaw = document.getElementById('rsvp-wish-input').value.trim();
         const firstName = getFirstName(config.gradName);
         const isAttending = attendance === 'Chắc chắn tham dự';
-
-        wishes.unshift({
-          name,
-          attendance,
-          guests: `${guestCount} người`,
-          wish: wishRaw || 'Chúc mừng lễ tốt nghiệp thật rực rỡ và đáng nhớ!',
-          time: 'Vừa gửi',
-        });
-
-        saveWishes();
-        renderWishes();
-        document.getElementById('rsvp-wish-input').value = '';
-        triggerBurstConfetti();
+        const finalWish = wishRaw || 'Chúc mừng lễ tốt nghiệp thật rực rỡ và đáng nhớ!';
+        const signature = `${name}|${attendance}|${guestCount}|${finalWish}`;
 
         const statusLine = isAttending
           ? `Mình sẽ đến dự Lễ Tốt Nghiệp của ${firstName} (${guestCount} người).`
           : `Tiếc quá hôm ấy mình bận không đến dự được.`;
         const wishLine = wishRaw ? ` Lời chúc: ${wishRaw}` : ' Chúc mừng tốt nghiệp! 🎓';
-        return `Chào ${firstName}, mình là ${name}. ${statusLine}${wishLine}`;
+        const msg = `Chào ${firstName}, mình là ${name}. ${statusLine}${wishLine}`;
+
+        // Nếu người dùng vừa bấm "Gửi xác nhận" xong và bấm tiếp "Gửi qua Zalo/SMS" với thông tin y hệt thì không ghi trùng dòng
+        if (allowReuseLast && !wishRaw && lastBuiltMessage && lastSubmittedSignature.startsWith(`${name}|${attendance}|${guestCount}|`)) {
+          return lastBuiltMessage;
+        }
+
+        const nowLabel = new Date().toLocaleString('vi-VN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          day: '2-digit',
+          month: '2-digit',
+        });
+
+        const entry = {
+          name,
+          attendance,
+          guests: `${guestCount} người`,
+          wish: finalWish,
+          time: nowLabel,
+        };
+
+        wishes.unshift(entry);
+        saveWishes();
+        renderWishes();
+        postWishToGoogleSheet(entry, channel);
+
+        lastSubmittedSignature = signature;
+        lastBuiltMessage = msg;
+        document.getElementById('rsvp-wish-input').value = '';
+        triggerBurstConfetti();
+        return msg;
       }
 
       document.getElementById('send-zalo-btn').addEventListener('click', () => {
-        const msg = recordRsvpAndBuildMessage();
+        const msg = recordRsvpAndBuildMessage('Zalo', true);
         if (!msg) return;
         const firstName = getFirstName(config.gradName);
         const cleanPhone = config.phone.replace(/\s+/g, '');
-        copyTextToClipboard(msg, `Đã copy lời nhắn! Đang mở Zalo để gửi cho ${firstName}...`);
+        copyTextToClipboard(msg, `Đã lưu & copy lời nhắn! Đang mở Zalo để gửi cho ${firstName}...`);
         const zaloUrl = `https://zalo.me/${cleanPhone}`;
         const opened = window.open(zaloUrl, '_blank', 'noopener,noreferrer');
         if (!opened) {
@@ -2310,12 +2376,29 @@
       });
 
       document.getElementById('send-sms-btn').addEventListener('click', () => {
-        const msg = recordRsvpAndBuildMessage();
+        const msg = recordRsvpAndBuildMessage('SMS', true);
         if (!msg) return;
         const cleanPhone = config.phone.replace(/\s+/g, '');
-        copyTextToClipboard(msg, 'Đang mở ứng dụng SMS với lời nhắn soạn sẵn...');
+        copyTextToClipboard(msg, 'Đã lưu! Đang mở ứng dụng SMS với lời nhắn soạn sẵn...');
         window.location.href = `sms:${cleanPhone}?body=${encodeURIComponent(msg)}`;
       });
+
+      function formatWishTime(raw) {
+        if (!raw) return 'Đã gửi';
+        const str = String(raw).trim();
+        if (/GMT|^\w{3}\s\w{3}\s\d{1,2}\s\d{4}/.test(str)) {
+          const d = new Date(str);
+          if (!isNaN(d.getTime())) {
+            return d.toLocaleString('vi-VN', {
+              hour: '2-digit',
+              minute: '2-digit',
+              day: '2-digit',
+              month: '2-digit',
+            });
+          }
+        }
+        return str;
+      }
 
       function renderWishes() {
         const list = document.getElementById('wishes-list');
@@ -2334,7 +2417,7 @@
                 </span>
               </div>
               ${item.wish ? `<p class="text-emeraldDeep/80 text-xs sm:text-sm mt-2 leading-relaxed">"${escapeHTML(item.wish)}"</p>` : ''}
-              <p class="text-[11px] text-emeraldDeep/45 mt-2">${escapeHTML(item.guests)} • ${escapeHTML(item.time || 'Đã gửi')}</p>
+              <p class="text-[11px] text-emeraldDeep/45 mt-2">${escapeHTML(item.guests)} • ${escapeHTML(formatWishTime(item.time))}</p>
             </div>
           `
           )
@@ -2357,7 +2440,10 @@
 
       document.getElementById('rsvp-form').addEventListener('submit', (e) => {
         e.preventDefault();
-        document.getElementById('send-zalo-btn').click();
+        const msg = recordRsvpAndBuildMessage('Web', false);
+        if (!msg) return;
+        const firstName = getFirstName(config.gradName);
+        showToast(`Đã gửi xác nhận & lưu lời chúc tới ${firstName}!`);
       });
 
       // ===================================================================
@@ -2534,6 +2620,7 @@
 
       syncAdminUI();
       renderAll();
+      syncWishesFromGoogleSheet();
     })();
   </script>
 </body>
